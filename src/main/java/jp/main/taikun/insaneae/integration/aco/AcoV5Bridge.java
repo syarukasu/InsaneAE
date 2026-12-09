@@ -28,7 +28,7 @@ public final class AcoV5Bridge {
         return handle() != null;
     }
 
-    public static boolean isUnifiedEngineActive() {
+    private static boolean isUnifiedEngineActive() {
         final Handle h = handle();
         if (h == null) {
             return false;
@@ -110,7 +110,7 @@ public final class AcoV5Bridge {
         }
     }
 
-    static Handle handle() {
+    private static Handle handle() {
         Handle h = cached;
         if (h != null) {
             return h.available() ? h : null;
@@ -136,8 +136,6 @@ public final class AcoV5Bridge {
                 LOGGER.info("InsaneAE: ACO API v{} is older than v{}; keeping local fallback", version, MIN_API_VERSION);
                 return Handle.UNAVAILABLE;
             }
-            final Class<?> spiType = Class.forName(
-                    "com.syaru.ae2craftingoptimizer.v3.api.v5.AcoBatchTargetSpi", false, loader);
             return new Handle(
                     true,
                     api.getMethod("isEnabled"),
@@ -145,25 +143,21 @@ public final class AcoV5Bridge {
                     api.getMethod("maximumSupportedAmount"),
                     api.getMethod("inspectPlan", Object.class),
                     api.getMethod("createOutputLedger"),
-                    api.getMethod("registerCapacityProvider", Function.class),
-                    api.getMethod("registerBatchTarget", spiType),
-                    spiType);
+                    api.getMethod("registerCapacityProvider", Function.class));
         } catch (final ReflectiveOperationException | LinkageError unavailable) {
             LOGGER.debug("InsaneAE: ACO API v5 unavailable; using local implementation");
             return Handle.UNAVAILABLE;
         }
     }
 
-    record Handle(
+    private record Handle(
             boolean available,
             Method isEnabled,
             Method ownsExactCalculation,
             Method maximumSupportedAmount,
             Method inspectPlan,
             Method createOutputLedger,
-            Method registerCapacityProvider,
-            Method registerBatchTarget,
-            Class<?> batchTargetSpiType) {
-        static final Handle UNAVAILABLE = new Handle(false, null, null, null, null, null, null, null, null);
+            Method registerCapacityProvider) {
+        static final Handle UNAVAILABLE = new Handle(false, null, null, null, null, null, null);
     }
 }
