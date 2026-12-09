@@ -1,0 +1,102 @@
+modLoader = "javafml"
+loaderVersion = "${loader_version_range}"
+license = "${mod_license}"
+issueTrackerURL = "https://github.com/taikun24/InsaneAE/issues"
+
+[[mods]]
+modId = "${mod_id}"
+version = "${mod_version}"
+displayName = "${mod_name}"
+displayURL = "https://github.com/taikun24/InsaneAE"
+authors = "${mod_authors}"
+description = '''${mod_description}'''
+
+# NeoForge は 1.20.5 以降、Mixin config を mods.toml で宣言しないと読み込まない
+# (1.20.1 の Forge では jar のマニフェスト経由だった)。
+[[mixins]]
+config = "${mod_id}.mixins.json"
+
+[[mixins]]
+config = "${mod_id}.optional.mixins.json"
+
+# ACO の公開連携境界に乗るぶん。ACO が無ければ AcoMixinPlugin が適用を止める。
+[[mixins]]
+config = "${mod_id}.aco.mixins.json"
+
+[[dependencies."${mod_id}"]]
+modId = "neoforge"
+type = "required"
+versionRange = "${neo_version_range}"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies."${mod_id}"]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraft_version_range}"
+ordering = "NONE"
+side = "BOTH"
+
+# Applied Energistics 2 - 必須。先に読み込ませてブロック・型を確定させる。
+# AE2 の内部 (BasicCellInventory / CraftingCPUCluster / 画面スタイルの generatedBackground など) に
+# 深く踏み込んでいるので、実際にテストしたビルド以上を要求する。古い AE2 だと Mixin が外れたり
+# Quantum CPU の画面スタイルが読めなかったりするが、ここで弾けば分かりやすい依存エラーになる。
+[[dependencies."${mod_id}"]]
+modId = "ae2"
+type = "required"
+versionRange = "[19.2.15,20)"
+ordering = "AFTER"
+side = "BOTH"
+
+# MEGA Cells - 必須。1M〜256M のクラフトストレージは MEGA Cells 側が提供し、
+# InsaneAE はその上 (1G〜) を担当する。1G のレシピが megacells:256m_crafting_storage を要求する。
+[[dependencies."${mod_id}"]]
+modId = "megacells"
+type = "required"
+versionRange = "[4.11,5)"
+ordering = "AFTER"
+side = "BOTH"
+
+# Applied Mekanistics - 任意。導入されている場合のみ化学物質セルを追加する。
+[[dependencies."${mod_id}"]]
+modId = "appmek"
+type = "optional"
+versionRange = "[1.6,)"
+ordering = "AFTER"
+side = "BOTH"
+
+# AppliedFlux - 任意。導入されている場合のみ FE ストレージセルを追加する。
+# FE セルは AppliedFlux のセルクラスを継承しているので、確認済みの 2.1.6 以降に絞る。
+[[dependencies."${mod_id}"]]
+modId = "appflux"
+type = "optional"
+versionRange = "[1.21-2.1.6-neoforge,)"
+ordering = "AFTER"
+side = "BOTH"
+
+# AE2 Things - 任意。導入されている場合のみ InsaneAE 階層の DISK を追加する。
+# DISK は AE2 Things のクラスを継承し容量計算に Mixin を当てているので、確認済みの版以降に絞る。
+[[dependencies."${mod_id}"]]
+modId = "ae2things"
+type = "optional"
+versionRange = "[1.4.2-beta,)"
+ordering = "AFTER"
+side = "BOTH"
+
+# AE2 MEGA Things - 任意。導入されている場合のみ InsaneAE 階層の液体・化学物質 DISK を追加する。
+# DISK は MEGA Things のクラスを継承しているので、確認済みの版以降に絞る。
+[[dependencies."${mod_id}"]]
+modId = "ae2_mega_things"
+type = "optional"
+versionRange = "[2.0.4,)"
+ordering = "AFTER"
+side = "BOTH"
+
+# AE2 Crafting Optimizer - 任意。導入時は公開BigInteger APIを通常クラフトCPUの
+# 正確な容量とQuantum CPUの完成品待ち台帳へ接続し、未導入時はlong互換経路へ戻る。
+[[dependencies."${mod_id}"]]
+modId = "ae2_crafting_optimizer"
+type = "optional"
+versionRange = "[1.5.12,)"
+ordering = "AFTER"
+side = "BOTH"

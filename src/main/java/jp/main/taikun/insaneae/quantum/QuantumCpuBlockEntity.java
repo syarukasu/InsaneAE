@@ -10,13 +10,16 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
+import appeng.api.stacks.KeyCounter;
 import appeng.api.storage.MEStorage;
 import appeng.api.upgrades.IUpgradeInventory;
 import appeng.api.upgrades.IUpgradeableObject;
 import appeng.api.upgrades.UpgradeInventories;
+import appeng.util.inv.AppEngInternalInventory;
+import appeng.util.inv.InternalInventoryHost;
+import appeng.util.inv.filter.IAEItemFilter;
 import appeng.api.util.AECableType;
 import appeng.blockentity.ServerTickingBlockEntity;
-import appeng.blockentity.grid.AENetworkBlockEntity;
 import appeng.core.localization.GuiText;
 import appeng.core.localization.Tooltips;
 import appeng.helpers.patternprovider.PatternProviderLogic;
@@ -24,8 +27,9 @@ import appeng.helpers.patternprovider.PatternProviderLogicHost;
 import appeng.me.helpers.MachineSource;
 import appeng.menu.ISubMenu;
 import appeng.menu.MenuOpener;
-import appeng.menu.locator.MenuLocator;
 import jp.main.taikun.insaneae.menu.QuantumCpuMenu;
+import jp.main.taikun.insaneae.quantum.batch.QuantumBatchReceipts;
+import jp.main.taikun.insaneae.quantum.cpu.QuantumCraftingCpu;
 import jp.main.taikun.insaneae.integration.aco.OptionalAcoBigIntegerIntegration;
 import jp.main.taikun.insaneae.integration.aco.PendingOutputLedger;
 import jp.main.taikun.insaneae.integration.aco.PendingOutputNbt;
@@ -44,58 +48,93 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.common.capabilities.Capability;
-import net.minecraftforge.common.util.LazyOptional;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigInteger;
 import java.util.EnumSet;
 import java.util.List;
-import java.math.BigInteger;
+import java.util.Map;
+//? if >=1.21 {
+import net.minecraft.core.HolderLookup;
+import appeng.blockentity.grid.AENetworkedBlockEntity;
+import appeng.menu.locator.MenuHostLocator;
+//?}
+//? if <1.21 {
+/*import appeng.blockentity.grid.AENetworkBlockEntity;
+import appeng.menu.locator.MenuLocator;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.util.LazyOptional;
+*///?}
 
 /**
- * Quantum CPU — パターンプロバイダと分子組立装置を 1 ブロックに合体させたもの。
+ * Quantum CPUは、パターンプロバイダと分子組立装置を1ブロックに合体させたもの。
  *
  * <p>ネットワークからはパターンプロバイダとして見えるが、クラフトテーブル用パターンを
- * 隣の分子組立装置に渡すのではなく<b>自分で組み立てて完成品を ME に戻す</b>。
+ * 隣の分子組立装置に渡すのではなく自分で組み立てて完成品をMEに戻す。
  * 加工パターンは普通のパターンプロバイダとして隣接インベントリへ押し出す。</p>
  *
  * <p>素の速度は {@link #BASE_CRAFTS_PER_TICK} クラフト/tick。
- * {@link ModUpgrades#QUANTUM_ACCELERATION_CARD 加速カード} 1 枚ごとに
- * {@link #MULTIPLIER_PER_CARD} 倍になり、{@link #MAX_ACCELERATION_CARDS} 枚で long の上限に達する。</p>
+ * {@link ModUpgrades#QUANTUM_ACCELERATION_CARD加速カード} 1枚ごとに
+ * {@link #MULTIPLIER_PER_CARD} 倍になり、{@link #MAX_ACCELERATION_CARDS} 枚でlongの上限に達する。</p>
  */
-public class QuantumCpuBlockEntity extends AENetworkBlockEntity
-        implements PatternProviderLogicHost, IUpgradeableObject, ServerTickingBlockEntity {
+//? if >=1.21 {
+public class QuantumCpuBlockEntity extends AENetworkedBlockEntity
+//?} else {
+/*public class QuantumCpuBlockEntity extends AENetworkBlockEntity
+*///?}
+        implements PatternProviderLogicHost, IUpgradeableObject, ServerTickingBlockEntity,
+        InternalInventoryHost {
 
-    /** カード無しでの 1 tick あたりの組み立て回数。 */
+    /** カード無しでの1 tickあたりの組み立て回数。 */
     public static final long BASE_CRAFTS_PER_TICK = 256L;
-    /** 加速カード 1 枚あたりの倍率。 */
+    /** 加速カード1枚あたりの倍率。 */
     public static final int MULTIPLIER_PER_CARD = 256;
-    /** 加速カードの取り付け上限。256 * 256^7 で long が飽和する。 */
+    /** 加速カードの取り付け上限。256 * 256^7でlongが飽和する。 */
     public static final int MAX_ACCELERATION_CARDS = 7;
-    /** アップグレード枠の総数。加速カード 7 + タスク統合カード 1。 */
+    /** アップグレード枠の総数。加速カード7 + タスク統合カード1。 */
     public static final int UPGRADE_SLOTS = MAX_ACCELERATION_CARDS + 1;
-    /** パターンスロットの 1 ページぶんの列数。 */
+    /** パターンスロットの1ページぶんの列数。 */
     public static final int PATTERN_COLUMNS = 9;
-    /** パターンスロットの 1 ページぶんの行数。 */
+    /** パターンスロットの1ページぶんの行数。 */
     public static final int PATTERN_ROWS = 6;
     /** パターンスロットのページ数。 */
     public static final int PATTERN_PAGES = 30;
-    /** 1 ページぶんのスロット数。 */
+    /** 1ページぶんのスロット数。 */
     public static final int PATTERN_SLOTS_PER_PAGE = PATTERN_COLUMNS * PATTERN_ROWS;
     /**
-     * パターンスロット数。9×6 を 30 ページで 1620 枠。
+     * パターンスロット数。9×6を30ページで1620枠。
      *
-     * <p>画面は 1 ページぶんしか描かないが、メニューには全スロットが並んでいる
-     * (ページ送りは {@code QuantumCpuScreen} が表示スロットを切り替えるだけの<b>クライアント処理</b>で、
-     * サーバとのやり取りは無い)。そのぶん GUI を開いた瞬間の同期パケットは大きくなる。</p>
+     * <p>画面は1ページぶんしか描かないが、メニューには全スロットが並んでいる
+     * ページ送りは{@code QuantumCpuScreen}が表示スロットを切り替えるだけのクライアント処理で、
+     * サーバとのやり取りは無い)。そのぶんGUIを開いた瞬間の同期パケットは大きくなる。</p>
      */
     public static final int PATTERN_SLOTS = PATTERN_SLOTS_PER_PAGE * PATTERN_PAGES;
 
+    /**
+     * 内蔵クラフトCPUのクラフトストレージ枠の数。
+     *
+     * <p>AE2 / InsaneAEのクラフトストレージをブロックのまま挿す。
+     * 1枠に64個まで積めるので、上位階層を数枠入れればAE2のマルチブロックCPUを
+     * 大きく超える容量になる。</p>
+     */
+    public static final int CRAFTING_UNIT_SLOTS = 9 * 2;
+
+    /**
+     * 内蔵クラフトCPUの協調処理ユニット枠の数。
+     *
+     * <p>ストレージとは別のインベントリに分けてある。混ぜて1枠に入れると
+     * 「容量を足したいのにスレッドしか増えていない」といった取り違えが起きるため。</p>
+     */
+    public static final int ACCELERATOR_UNIT_SLOTS = 9 * 2;
+
     private static final String NBT_UPGRADES = "upgrades";
+    private static final String NBT_CRAFTING_UNITS = "craftingUnits";
+    private static final String NBT_ACCELERATOR_UNITS = "acceleratorUnits";
+    private static final String NBT_CRAFTING_CPU = "craftingCpu";
     private static final String NBT_PENDING = "pendingOutputs";
     private static final String NBT_PENDING_BIG = "pendingOutputsBig";
 
-    /** 完成品が詰まっている間、何 tick おきに保存するか。 */
+    /** 完成品が詰まっている間、何tickおきに保存するか。 */
     private static final int PENDING_SAVE_INTERVAL = 20;
 
     private final QuantumCpuLogic logic = new QuantumCpuLogic(getMainNode(), this);
@@ -104,14 +143,43 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
     private final IActionSource actionSource = new MachineSource(getMainNode()::getNode);
 
     /**
+     * 内蔵クラフトCPUに挿さっているクラフトストレージ。
+     *
+     * <p>フィルタでクラフトストレージ以外を弾いているので、ホッパー等から
+     * 関係ないアイテムが流れ込むこともない。</p>
+     */
+    private final AppEngInternalInventory craftingUnits =
+            new AppEngInternalInventory(this, CRAFTING_UNIT_SLOTS, 64, new StorageUnitFilter());
+
+    /** 内蔵クラフトCPUに挿さっている協調処理ユニット。 */
+    private final AppEngInternalInventory acceleratorUnits =
+            new AppEngInternalInventory(this, ACCELERATOR_UNIT_SLOTS, 64, new AcceleratorUnitFilter());
+
+    /**
+     * 内蔵クラフトCPU本体。
+     *
+     * <p>AE2のクラスタを発注の本数ぶん抱えている。容量を切り分けて同時に受けるため。</p>
+     */
+    private final QuantumCraftingCpu craftingCpu = new QuantumCraftingCpu(this);
+
+    /**
      * 組み上がったが、まだネットワークに入れていない完成品。
-     * ME への挿入は 1 tick に 1 回だけまとめて行うので、その間ここに溜まる。
+     * MEへの挿入は1 tickに1回だけまとめて行うので、その間ここに溜まる。
      */
     private final PendingOutputLedger pendingOutputs = OptionalAcoBigIntegerIntegration.createOutputLedger();
 
+    /**
+     * ACOのcraftingtable batchレシート台帳。
+     *
+     * <p>ACO未導入でもただの入れ物として存在する。ACOの型に触れないクラスなので、
+     * ここに持っても未導入環境のクラスロードに影響しない)。中身を触るのは
+     * ACO連携のMixinだけ。</p>
+     */
+    private final QuantumBatchReceipts batchReceipts = new QuantumBatchReceipts();
+
     /** 直近の保存時点で {@link #pendingOutputs} が空でなかったか。 */
     private boolean pendingWasSaved;
-    /** 詰まっている状態を最後に保存してからの tick 数。 */
+    /** 詰まっている状態を最後に保存してからのtick数。 */
     private int ticksSincePendingSave;
 
     public QuantumCpuBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
@@ -121,7 +189,7 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
 
     // ---------------------------------------------------------------- 速度
 
-    /** 現在の 1 tick あたりの組み立て回数。 */
+    /** 現在の1 tickあたりの組み立て回数。 */
     public long getCraftsPerTick() {
         int cards = upgrades.getInstalledUpgrades(ModUpgrades.QUANTUM_ACCELERATION_CARD.get());
         long speed = BASE_CRAFTS_PER_TICK;
@@ -131,20 +199,33 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         return speed;
     }
 
-    /** タスク統合カードが挿さっているか。まとめ 1 回をクラスタ予算の 1 操作として数えてよいか。 */
+    /** タスク統合カードが挿さっているか。まとめ1回をクラスタ予算の1操作として数えてよいか。 */
     public boolean isTaskFusionInstalled() {
         return upgrades.getInstalledUpgrades(ModUpgrades.TASK_FUSION_CARD.get()) > 0;
+    }
+
+    /**
+     * 加速カードが満載か。1 tickのうちに同じパターンの窓を何度でも回してよい。
+     *
+     * <p>満載だと {@link #getCraftsPerTick()} はlongの上限に達するので、
+     * 予算はもう制約になっていない。実際に上限になっているのは1窓あたりのlong会計
+     * 完成品の{@code Long.MAX_VALUE / 出力数}や材料の取り出しのほうなので、
+     * 窓を重ねられるようにしないとBigInteger級の注文が終わらない。</p>
+     */
+    public boolean isWindowRepeatEnabled() {
+        return upgrades.getInstalledUpgrades(ModUpgrades.QUANTUM_ACCELERATION_CARD.get())
+                >= MAX_ACCELERATION_CARDS;
     }
 
     // ------------------------------------------------------- 完成品の受け渡し
 
     /**
-     * 完成品・端材を溜める。実際の ME への挿入は {@link #serverTick()} でまとめて行う。
+     * 完成品・端材を溜める。実際のMEへの挿入は {@link #serverTick()} でまとめて行う。
      *
-     * <p>ここで {@code alertDevice} は呼ばない。このブロックはブロック側の ticker で
-     * <b>毎 tick 必ず動く</b>ので起こしてもらう必要が無く、
-     * 呼ぶとクラフト 1 回ごとにグリッドのティックキューを並べ替えることになる
-     * ({@code TickManagerService#alertDevice} は {@code updateQueuePosition} まで走る)。</p>
+     * <p>ここで {@code alertDevice} は呼ばない。このブロックはブロック側のtickerで
+     * 毎tick必ず動くので起こしてもらう必要が無く、
+     * 呼ぶとクラフト1回ごとにグリッドのティックキューを並べ替えることになる
+     * {@code TickManagerService#alertDevice}は{@code updateQueuePosition}まで走る。</p>
      */
     void addPendingOutput(@Nullable AEKey what, long amount) {
         if (what == null || amount <= 0L) {
@@ -161,50 +242,79 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         pendingOutputs.add(what, amount);
     }
 
-    /** 完成品待ちの現在の中身 (コピー)。ゲームテスト用。 */
-    public java.util.Map<AEKey, BigInteger> getPendingOutputs() {
+    /** 型の付いたロジック。{@link #getLogic()} はAE2の基底型しか返さない。 */
+    public QuantumCpuLogic getQuantumLogic() {
+        return logic;
+    }
+
+    /** ACO連携用のレシート台帳。 */
+    public QuantumBatchReceipts getBatchReceipts() {
+        return batchReceipts;
+    }
+
+    /** 完成品待ちの現在の中身のコピー。ゲームテスト用。 */
+    public Map<AEKey, BigInteger> getPendingOutputs() {
         return pendingOutputs.snapshot();
     }
 
     @Override
     public void serverTick() {
-        // 溜めておいたパターン更新をここで流す (遅れは最大 1 tick)。
+        // 溜めておいたパターン更新をここで流す。遅れは最大1 tick
         logic.flushPatternUpdate();
 
+        // 終わったクラフトの区画を畳んで、容量を次の発注へ返す
+        craftingCpu.tick();
+
+        if (flushPendingOutputs()) {
+            savePendingIfNeeded();
+        }
+    }
+
+    /**
+     * 溜まっている完成品をネットワークへ流す。
+     *
+     * <p>毎tickの {@link #serverTick()} からだけでなく、加速カード満載時は
+     * まとめ処理の窓と窓の間からも呼ばれる ({@code QuantumBulkCrafting})。
+     * ネットワークへ入れた時点でクラフトCPUが完成待ちから差し引くので、
+     * これを挟むと1 tickの合計がlongを超えても帳簿が溢れない。</p>
+     *
+     * @return流すものがあったか。無ければ保存も要らない
+     */
+    public boolean flushPendingOutputs() {
         if (pendingOutputs.isEmpty()) {
-            return;
+            return false;
         }
         IGrid grid = getMainNode().getGrid();
         if (grid == null || !getMainNode().isActive()) {
-            return;
+            return false;
         }
 
         MEStorage storage = grid.getStorageService().getInventory();
         for (var entry : pendingOutputs.snapshot().entrySet()) {
-            // AE2のinsertはlong APIなので、BigIntegerをこの一回分だけ安全に窓化する。
+            // AE2のinsertはlong APIなので、BigIntegerをこの一回分だけ安全に窓化する
             long amount = pendingOutputs.drain(entry.getKey(), Long.MAX_VALUE);
             if (amount <= 0L) {
                 continue;
             }
             long inserted = storage.insert(entry.getKey(), amount, Actionable.MODULATE, actionSource);
             if (inserted < amount) {
-                // 部分搬入分だけを正確に戻し、搬入済み分を二重計上しない。
+                // 部分搬入分だけを正確に戻し、搬入済み分を二重計上しない
                 pendingOutputs.add(entry.getKey(), BigInteger.valueOf(amount - inserted));
             }
         }
-        savePendingIfNeeded();
+        return true;
     }
 
     /**
      * 溜まっている完成品をディスクに残す必要があるときだけ {@code saveChanges()} する。
      *
-     * <p>{@code saveChanges()} はチャンクに dirty を立てるので、
-     * 毎 tick 呼ぶと<b>オートセーブのたびに 1620 枠ぶんのパターン NBT を書き出す</b>ことになる。
-     * 普段は溜めた完成品をその tick のうちに全部 ME に入れられる = 保存すべき内容が
+     * <p>{@code saveChanges()} はチャンクにdirtyを立てるので、
+     * 毎tick呼ぶとオートセーブのたびに1620枠ぶんのパターンNBTを書き出すことになる。
+     * 普段は溜めた完成品をそのtickのうちに全部MEに入れられ、保存すべき内容が
      * 「空のまま」で変わらないので、保存自体が要らない。</p>
      *
-     * <p>入りきらずに残っている間だけ保存し (詰まっている間は {@value #PENDING_SAVE_INTERVAL} tick に 1 回)、
-     * 捌けきったら「空になった」ことを 1 回だけ保存する。</p>
+     * <p>入りきらずに残っている間だけ保存する。詰まっている間は{@value #PENDING_SAVE_INTERVAL}tickに1回、
+     * 捌けきったら「空になった」ことを1回だけ保存する。</p>
      */
     private void savePendingIfNeeded() {
         if (!pendingOutputs.isEmpty()) {
@@ -220,6 +330,66 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         }
     }
 
+    // ---------------------------------------------------- 内蔵クラフトCPU
+
+    /**
+     * 内蔵クラフトCPU。
+     *
+     * <p>クラフト端末のCPU一覧に「Quantum CPU」として出て、普通に発注を受け取る。
+     * 性能、つまり容量と同時スレッド数は{@link #getCraftingUnits()}に挿した
+     * クラフトユニットの合計そのもの。</p>
+     *
+     * <p>容量は発注のたびに切り分けられるので、大きなクラフトを1本始めても
+     * 残量ぶんの発注は受け付ける。クラフト端末のCPU一覧には、実行中のぶんと
+     * 残量ぶんが別々に並ぶ)。</p>
+     *
+     * <p>クラフトストレージが1個も入っていない間はCPUとして名乗らない
+     * ({@code QuantumCraftingCpu#isFormed})。パターンプロバイダ兼分子組立装置としての
+     * 働きは、ユニットを1個も挿さなくても動く。</p>
+     */
+    public QuantumCraftingCpu getCraftingCpu() {
+        return craftingCpu;
+    }
+
+    /** 内蔵クラフトCPUのクラフトストレージ枠。 */
+    public InternalInventory getCraftingUnits() {
+        return craftingUnits;
+    }
+
+    /** 内蔵クラフトCPUの協調処理ユニット枠。 */
+    public InternalInventory getAcceleratorUnits() {
+        return acceleratorUnits;
+    }
+
+    /** CPU一覧に出す名前。 */
+    public Component getCpuDisplayName() {
+        return hasCustomName() ? getCustomName() : ModBlocks.QUANTUM_CPU.get().getName();
+    }
+
+    /**
+     * ユニットスロットの中身が変わったら合計を数え直す。
+     *
+     * <p>{@link AppEngInternalInventory} は変更のたびにここを呼ぶ。パターン枠や
+     * 返却インベントリも同じ口を通るので、どのインベントリが変わったのかを見ること。</p>
+     */
+    @Override
+    //? if >=1.21 {
+    public void onChangeInventory(AppEngInternalInventory inv, int slot) {
+    //?} else {
+    /*public void onChangeInventory(InternalInventory inv, int slot) {
+    *///?}
+        if (inv == craftingUnits || inv == acceleratorUnits) {
+            craftingCpu.updateUnits();
+        }
+    //? if >=1.21 {
+    }
+
+    @Override
+    public void saveChangedInventory(AppEngInternalInventory inv) {
+        saveChanges();
+    //?}
+    }
+
     // ------------------------------------------------- PatternProviderLogicHost
 
     @Override
@@ -229,7 +399,7 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
 
     @Override
     public EnumSet<Direction> getTargets() {
-        // 加工パターンのフォールバック用。全方向に押し出せる。
+        // 加工パターンのフォールバック用。全方向に押し出せる
         return EnumSet.allOf(Direction.class);
     }
 
@@ -252,8 +422,8 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         AEItemKey icon = getTerminalIcon();
         Component name = hasCustomName() ? getCustomName() : icon.getDisplayName();
         int cards = upgrades.getInstalledUpgrades(ModUpgrades.QUANTUM_ACCELERATION_CARD.get());
-        List<Component> tooltip = cards == 0
-                ? List.of()
+        List<Component> tooltip = cards == 0 ?
+                List.of()
                 : List.of(GuiText.CompatibleUpgrade.text(
                         Tooltips.of(ModUpgrades.QUANTUM_ACCELERATION_CARD.get().getDescription()),
                         Tooltips.ofUnformattedNumber(cards)));
@@ -261,7 +431,11 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
     }
 
     @Override
-    public void openMenu(Player player, MenuLocator locator) {
+    //? if >=1.21 {
+    public void openMenu(Player player, MenuHostLocator locator) {
+    //?} else {
+    /*public void openMenu(Player player, MenuLocator locator) {
+    *///?}
         MenuOpener.open(QuantumCpuMenu.TYPE, player, locator);
     }
 
@@ -279,7 +453,14 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
 
     @Override
     public InternalInventory getSubInventory(ResourceLocation id) {
-        return id.equals(ISegmentedInventory.UPGRADES) ? upgrades : super.getSubInventory(id);
+        //? if >=1.21 {
+        if (id.equals(ISegmentedInventory.UPGRADES)) {
+            return upgrades;
+        }
+        return super.getSubInventory(id);
+        //?} else {
+        /*return id.equals(ISegmentedInventory.UPGRADES) ? upgrades : super.getSubInventory(id);
+        *///?}
     }
 
     // ------------------------------------------------------------ BlockEntity
@@ -287,12 +468,17 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
     @Override
     public void onMainNodeStateChanged(IGridNodeListener.State reason) {
         logic.onMainNodeStateChanged();
+        // 電源が入った・チャンネルが付いた等でCPUの使用可否が変わるので、名簿を組み直させる
+        craftingCpu.refresh();
     }
 
     @Override
     public void onReady() {
         super.onReady();
         logic.updatePatterns();
+        // 読み込み直後の合計をここで確定させる。スロットの中身はloadTagで入っている
+        craftingCpu.updateUnits();
+        craftingCpu.refresh();
     }
 
     @Override
@@ -300,56 +486,136 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         return AECableType.SMART;
     }
 
+    // NBTの読み書きにはレジストリ参照 (HolderLookup.Provider) が要る
+    // データコンポーネントを含むItemStackをタグ化するのにレジストリが必要なため
     @Override
-    public void saveAdditional(CompoundTag data) {
+    //? if >=1.21 {
+    public void saveAdditional(CompoundTag data, HolderLookup.Provider registries) {
+        super.saveAdditional(data, registries);
+        logic.writeToNBT(data, registries);
+        upgrades.writeToNBT(data, NBT_UPGRADES, registries);
+        craftingUnits.writeToNBT(data, NBT_CRAFTING_UNITS, registries);
+        acceleratorUnits.writeToNBT(data, NBT_ACCELERATOR_UNITS, registries);
+    //?} else {
+    /*public void saveAdditional(CompoundTag data) {
         super.saveAdditional(data);
         logic.writeToNBT(data);
         upgrades.writeToNBT(data, NBT_UPGRADES);
+        craftingUnits.writeToNBT(data, NBT_CRAFTING_UNITS);
+        acceleratorUnits.writeToNBT(data, NBT_ACCELERATOR_UNITS);
+    *///?}
+        // 実行中のジョブ・CPUに溜まっている中間物。クラスタがまだ作られていなければ何も書かない
+        CompoundTag cpuData = new CompoundTag();
+        //? if >=1.21 {
+        craftingCpu.writeToNBT(cpuData, registries);
+        //?} else {
+        /*craftingCpu.writeToNBT(cpuData);
+        *///?}
+        if (!cpuData.isEmpty()) {
+            data.put(NBT_CRAFTING_CPU, cpuData);
+        }
 
-        // BigIntegerはbyte[]として保存する。旧ListTagはloadTag側で移行する。
-        // 形式は台帳の実装 (ACO / 内蔵) に任せず、常に InsaneAE 側で固定する。
-        data.put(NBT_PENDING_BIG, PendingOutputNbt.save(pendingOutputs));
+        // BigIntegerはbyte[] として保存する。旧ListTagはloadTag側で移行する
+        // 形式は台帳の実装、ACOか内蔵かに任せず、常にInsaneAE側で固定する
+        //? if >=1.21 {
+        data.put(NBT_PENDING_BIG, PendingOutputNbt.save(pendingOutputs, registries));
+        // ACOのcraftingtable batchレシート。ACO未導入でも読み書きするだけなので、
+        // 一度連携で使ったワールドからACOを抜いてもレシートは消えない
+        batchReceipts.save(data, registries);
+        //?} else {
+        /*data.put(NBT_PENDING_BIG, PendingOutputNbt.save(pendingOutputs));
+        // ACOのcraftingtable batchレシート。ACO未導入でも読み書きするだけなので、
+        // 一度連携で使ったワールドからACOを抜いてもレシートは消えない
+        batchReceipts.save(data);
+        *///?}
     }
 
     @Override
-    public void loadTag(CompoundTag data) {
+    //? if >=1.21 {
+    public void loadTag(CompoundTag data, HolderLookup.Provider registries) {
+        super.loadTag(data, registries);
+        logic.readFromNBT(data, registries);
+        upgrades.readFromNBT(data, NBT_UPGRADES, registries);
+        craftingUnits.readFromNBT(data, NBT_CRAFTING_UNITS, registries);
+        acceleratorUnits.readFromNBT(data, NBT_ACCELERATOR_UNITS, registries);
+    //?} else {
+    /*public void loadTag(CompoundTag data) {
         super.loadTag(data);
         logic.readFromNBT(data);
         upgrades.readFromNBT(data, NBT_UPGRADES);
+        craftingUnits.readFromNBT(data, NBT_CRAFTING_UNITS);
+        acceleratorUnits.readFromNBT(data, NBT_ACCELERATOR_UNITS);
+    *///?}
+        // ストレージと協調処理ユニットを分ける前のワールドでは、両方がcraftingUnitsに
+        // 混ざって入っている。読んだ直後に振り分け直す
+        migrateMixedUnits();
+        // 合計はonReady()で数え直す。ここではまだワールドにもグリッドにも繋がっていない
+        if (data.contains(NBT_CRAFTING_CPU, Tag.TAG_COMPOUND)) {
+            //? if >=1.21 {
+            craftingCpu.readFromNBT(data.getCompound(NBT_CRAFTING_CPU), registries);
+            //?} else {
+            /*craftingCpu.readFromNBT(data.getCompound(NBT_CRAFTING_CPU));
+            *///?}
+        }
+
+        //? if >=1.21 {
+        batchReceipts.load(data, registries);
+        //?} else {
+        /*batchReceipts.load(data);
+        *///?}
 
         pendingOutputs.clear();
         if (data.contains(NBT_PENDING_BIG, Tag.TAG_COMPOUND)) {
-            // 読めないエントリはスキップされる (例外は投げない)。ここで投げるとチャンク読込が壊れる。
-            PendingOutputNbt.load(pendingOutputs, data.getCompound(NBT_PENDING_BIG));
+            // 読めないエントリはスキップされる。例外は投げない。ここで投げるとチャンク読込が壊れる
+            //? if >=1.21 {
+            PendingOutputNbt.load(pendingOutputs, data.getCompound(NBT_PENDING_BIG), registries);
+            //?} else {
+            /*PendingOutputNbt.load(pendingOutputs, data.getCompound(NBT_PENDING_BIG));
+            *///?}
         } else {
-            // 旧バージョンのlong台帳を読み、最初の保存でBigInteger形式へ移行する。
+            // 旧バージョンのlong台帳を読み、最初の保存でBigInteger形式へ移行する
             ListTag pending = data.getList(NBT_PENDING, Tag.TAG_COMPOUND);
             for (int i = 0; i < pending.size(); i++) {
-                GenericStack stack = GenericStack.readTag(pending.getCompound(i));
+                //? if >=1.21 {
+                GenericStack stack = GenericStack.readTag(registries, pending.getCompound(i));
+                //?} else {
+                /*GenericStack stack = GenericStack.readTag(pending.getCompound(i));
+                *///?}
                 if (stack != null && stack.amount() > 0L) {
                     pendingOutputs.add(stack.what(), BigInteger.valueOf(stack.amount()));
                 }
             }
         }
-        // 読み込んだ時点の中身は「保存済み」。空になったときに 1 回だけ保存すればよい。
+        // 読み込んだ時点の中身は「保存済み」。空になったときに1回だけ保存すればよい
         pendingWasSaved = !pendingOutputs.isEmpty();
         ticksSincePendingSave = 0;
     }
 
     @Override
     public void addAdditionalDrops(Level level, BlockPos pos, List<ItemStack> drops) {
+        KeyCounter leftovers = new KeyCounter();
+        craftingCpu.cancelJobsAndTakeLeftovers(leftovers);
         super.addAdditionalDrops(level, pos, drops);
         logic.addDrops(drops);
         for (ItemStack upgrade : upgrades) {
             drops.add(upgrade);
+        }
+        for (ItemStack unit : craftingUnits) {
+            drops.add(unit);
+        }
+        for (ItemStack unit : acceleratorUnits) {
+            drops.add(unit);
+        }
+        for (var entry : leftovers) {
+            entry.getKey().addDrops(entry.getLongValue(), drops, level, pos);
         }
         for (var entry : pendingOutputs.snapshot().entrySet()) {
             BigInteger amount = entry.getValue();
             if (amount.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
                 entry.getKey().addDrops(amount.longValueExact(), drops, level, pos);
             } else {
-                // AE2のドロップAPI自体がlongなので、物理ドロップへ変換できる境界を明示する。
-                // 実際の大量出力は通常tickのME搬入で処理され、破壊時だけこの警告へ到達する。
+                // AE2のドロップAPI自体がlongなので、これ以上は物理ドロップに変換できない
+                // どのみちaddDropsは1000スタックで打ち切る
                 entry.getKey().addDrops(Long.MAX_VALUE, drops, level, pos);
             }
         }
@@ -360,12 +626,60 @@ public class QuantumCpuBlockEntity extends AENetworkBlockEntity
         super.clearContent();
         logic.clearContent();
         upgrades.clear();
+        craftingUnits.clear();
+        acceleratorUnits.clear();
         pendingOutputs.clear();
     }
 
-    @Override
+    /**
+     * 混在していたユニットを2つのインベントリへ振り分け直す。
+     *
+     * <p>ストレージ枠に紛れている協調処理ユニットを協調処理枠へ移す
+     * 逆向きは起こり得ない。分ける前は全部ストレージ枠のキーに入っていたため。
+     * 移し切れないぶんは元の枠に残す。捨てるよりは、フィルタ違いのまま置いておくほうがよい。</p>
+     */
+    private void migrateMixedUnits() {
+        for (int slot = 0; slot < craftingUnits.size(); slot++) {
+            ItemStack stack = craftingUnits.getStackInSlot(slot);
+            if (stack.isEmpty() || !QuantumCraftingCpu.isAcceleratorUnit(stack)) {
+                continue;
+            }
+            ItemStack remainder = acceleratorUnits.addItems(stack.copy());
+            craftingUnits.setItemDirect(slot, remainder);
+        }
+    }
+
+    /**
+     * クラフトストレージだけを通すフィルタ。
+     *
+     * <p>クラフトストレージ・協調処理ユニットはどちらも
+     * {@code AbstractCraftingUnitBlock} なので、AE2のものもInsaneAEのものも
+     * MEGA Cellsのものも同じ判定で通る。分けているのは容量を持つかどうかだけ。</p>
+     */
+    private static final class StorageUnitFilter implements IAEItemFilter {
+        @Override
+        public boolean allowInsert(InternalInventory inv, int slot, ItemStack stack) {
+            return QuantumCraftingCpu.isStorageUnit(stack);
+        }
+    }
+
+    /** 協調処理ユニットだけを通すフィルタ。 */
+    private static final class AcceleratorUnitFilter implements IAEItemFilter {
+        @Override
+        public boolean allowInsert(InternalInventory inv, int slot, ItemStack stack) {
+            return QuantumCraftingCpu.isAcceleratorUnit(stack);
+        }
+    }
+    //? if <1.21 {
+    /*@Override
     public <T> LazyOptional<T> getCapability(Capability<T> cap, @Nullable Direction side) {
         LazyOptional<T> fromLogic = logic.getCapability(cap);
         return fromLogic.isPresent() ? fromLogic : super.getCapability(cap, side);
     }
+    *///?}
+
+    // capabilityの公開、つまり取り出し用インベントリとグリッドノードは
+    // jp.main.taikun.insaneae.registries.ModCapabilitiesにまとめてある
+    // NeoForgeではBlockEntityTypeごとの登録制で、1.20.1のように
+    // getCapabilityをoverrideして継承させることはできない
 }

@@ -2,10 +2,8 @@ name: release
 
 # CurseForge へのアップロードと GitHub Release の作成。
 #
-# <b>このファイルは main にだけ置いてあります。</b>workflow_dispatch は既定ブランチの
-# ワークフローしか実行できないため、両ブランチに置いても意味がありません
-# (build.yml はブランチごとの push で走るので両方に置いてある、という違い)。
-# 実際にビルドする中身は下のマトリクスが各ブランチをチェックアウトして持ってきます。
+# 1.20.1 と 1.21.1 は Stonecutter で 1 つのソースから作るので、実行したブランチの
+# 同じチェックアウトから両方をビルドする (下のマトリクスの node が versions/ の下の名前)。
 #
 # 必要なシークレット:
 #   CF_API_TOKEN — https://legacy.curseforge.com/account/api-tokens で発行したもの。
@@ -14,18 +12,29 @@ name: release
 on:
   workflow_dispatch:
     inputs:
+      publish_to:
+        # CurseForge はアップロードした<b>ファイルを API から削除できない</b> (作者ページで手動削除)。
+        # 取り消しが効かない側を既定にしないよう、既定は GitHub だけにしてある。
+        description: '公開先'
+        type: choice
+        options: ['GitHub だけ', 'GitHub と CurseForge']
+        default: 'GitHub だけ'
       release_type:
-        description: 'CurseForge のリリース種別'
+        description: 'CurseForge のリリース種別 (CurseForge に上げるときだけ使う)'
         type: choice
         options: [release, beta, alpha]
         default: release
       targets:
         description: '対象'
         type: choice
-        options: ['両方', 'main (1.20.1) だけ', '1.21.1 だけ']
+        options: ['両方', '1.20.1 だけ', '1.21.1 だけ']
         default: '両方'
       dry_run:
         description: 'アップロードせずビルドと検証だけ行う'
+        type: boolean
+        default: false
+      prerelease:
+        description: 'GitHub Release を「プレリリース」として出す'
         type: boolean
         default: false
 
@@ -41,11 +50,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - branch: main
+          - node: '1.20.1-forge'
             java: '17'
             mc: '1.20.1'
             loader: Forge
-          - branch: '1.21.1'
+          - node: '1.21.1-neoforge'
             java: '21'
             mc: '1.21.1'
             loader: NeoForge
@@ -56,24 +65,25 @@ jobs:
         run: |
           case "${{ inputs.targets }}" in
             '両方') want=yes ;;
-            'main (1.20.1) だけ') [ "${{ matrix.branch }}" = 'main' ] && want=yes || want=no ;;
-            '1.21.1 だけ')        [ "${{ matrix.branch }}" = '1.21.1' ] && want=yes || want=no ;;
+            '1.20.1 だけ') [ "${{ matrix.mc }}" = '1.20.1' ] && want=yes || want=no ;;
+            '1.21.1 だけ') [ "${{ matrix.mc }}" = '1.21.1' ] && want=yes || want=no ;;
             *) want=no ;;
           esac
           echo "want=$want" >> "$GITHUB_OUTPUT"
-          echo "${{ matrix.branch }} を処理するか: $want"
+          echo "${{ matrix.node }} を処理するか: $want"
 
       - uses: actions/checkout@v4
         if: steps.want.outputs.want == 'yes'
-        with:
-          ref: ${{ matrix.branch }}
 
       - name: Set up JDK
         if: steps.want.outputs.want == 'yes'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
+          # Gradle 自体 (Stonecutter) は Java 21 で動き、1.20.1 のコンパイルには Java 17 が要る。
+          java-version: |
+            17
+            21
 
       - name: Set up Gradle
         if: steps.want.outputs.want == 'yes'
@@ -97,48 +107,26 @@ jobs:
           echo "--- changelog ---"
           cat changelog.md
 
-      - run: chmod +x ./gradlew
+      - run: chmod +x ./gradlew .github/scripts/gametest.sh
         if: steps.want.outputs.want == 'yes'
 
       - name: Build
         if: steps.want.outputs.want == 'yes'
-        run: ./gradlew build
+        run: ./gradlew ":${{ matrix.node }}:build"
 
       # build.yml と同じ判定。リリースする物が既知の失敗以外で落ちていないかを見る。
       - name: Game tests
         if: steps.want.outputs.want == 'yes'
-        run: |
-          mkdir -p run
-          echo "eula=true" > run/eula.txt
-          ./gradlew runGameTestServer 2>&1 | tee gametest.log || true
-
-          if ! grep -qE 'required tests (passed|failed)' gametest.log; then
-            echo "::error::テストが実行されていません (サーバーが起動途中で落ちた可能性)"
-            exit 1
-          fi
-          grep -oE 'LogTestReporter\]: [a-z0-9_.]+ failed!' gametest.log \
-            | sed -E 's/.*\]: //; s/ failed!$//' | sort -u > actual-failures.txt
-          sed -E 's/#.*//; s/[[:space:]]+//g' .github/known-test-failures.txt \
-            | grep -vE '^$' | sort -u > expected-failures.txt
-          # build.yml と同じ判定。新しく落ちたテストがあるときだけ止める
-          # (AE2 本体には環境で結果が変わるテストがあるため、完全一致では判定しない)。
-          echo "--- 落ちたテスト ---"
-          cat actual-failures.txt
-          comm -13 expected-failures.txt actual-failures.txt > new-failures.txt
-          if [ -s new-failures.txt ]; then
-            echo "::error::新たに落ちたテストがあります。リリースを中止します:"
-            cat new-failures.txt
-            exit 1
-          fi
-          echo "新規の失敗はありません。"
+        run: .github/scripts/gametest.sh "${{ matrix.node }}"
 
       - name: jar を特定する
         if: steps.want.outputs.want == 'yes'
         id: jar
         run: |
           # sources / javadoc が混ざらないよう名前で絞る (build.gradle の archivesName と揃えること)。
-          jar="build/libs/insaneae-${{ matrix.mc }}-${{ steps.meta.outputs.version }}.jar"
-          test -f "$jar" || { echo "::error::$jar が見つかりません"; ls -la build/libs; exit 1; }
+          dir="versions/${{ matrix.node }}/build/libs"
+          jar="$dir/insaneae-${{ matrix.mc }}-${{ steps.meta.outputs.version }}.jar"
+          test -f "$jar" || { echo "::error::$jar が見つかりません"; ls -la "$dir"; exit 1; }
           echo "path=$jar" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$jar")" >> "$GITHUB_OUTPUT"
           ls -la "$jar"
@@ -146,7 +134,7 @@ jobs:
       # ゲームバージョンの数値 ID は API から引く。ハードコードすると
       # CurseForge 側の採番が変わったときに黙って壊れるため。
       - name: CurseForge のゲームバージョン ID を解決する
-        if: steps.want.outputs.want == 'yes' && !inputs.dry_run
+        if: steps.want.outputs.want == 'yes' && !inputs.dry_run && inputs.publish_to == 'GitHub と CurseForge'
         id: gv
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
@@ -183,10 +171,13 @@ jobs:
           echo "MC=${{ matrix.mc }}($mc) ローダー=${{ matrix.loader }}($loader) Java=${{ matrix.java }}($java) Client($client) Server($server)"
 
       - name: CurseForge にアップロード
-        if: steps.want.outputs.want == 'yes' && !inputs.dry_run
+        if: steps.want.outputs.want == 'yes' && !inputs.dry_run && inputs.publish_to == 'GitHub と CurseForge'
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
         run: |
+          # 依存関係 (CurseForge の Relations)。mods.toml の dependencies と揃えること。
+          # slug を 1 つでも間違えるとアップロードごと 400 で落ちる
+          # (slug は curseforge.com/minecraft/mc-mods/<slug> の部分)。
           jq -n \
             --rawfile changelog changelog.md \
             --arg name "InsaneAE ${{ steps.meta.outputs.version }} (${{ matrix.mc }})" \
@@ -197,7 +188,18 @@ jobs:
                changelogType: "markdown",
                displayName:   $name,
                gameVersions:  $versions,
-               releaseType:   $type
+               releaseType:   $type,
+               relations: {
+                 projects: [
+                   { slug: "applied-energistics-2",  type: "requiredDependency" },
+                   { slug: "mega-cells",             type: "requiredDependency" },
+                   { slug: "applied-mekanistics",    type: "optionalDependency" },
+                   { slug: "applied-flux",           type: "optionalDependency" },
+                   { slug: "ae2-things-forge",       type: "optionalDependency" },
+                   { slug: "ae2-mega-things",        type: "optionalDependency" },
+                   { slug: "ae2-crafting-optimizer", type: "optionalDependency" }
+                 ]
+               }
              }' > metadata.json
           cat metadata.json
 
@@ -226,17 +228,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: insaneae-${{ matrix.mc }}-${{ steps.meta.outputs.version }}
-          path: build/libs/*.jar
+          path: versions/${{ matrix.node }}/build/libs/*.jar
           if-no-files-found: error
 
       - name: 失敗したらログを残す
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: logs-${{ matrix.branch }}
+          name: logs-${{ matrix.node }}
           path: |
-            run/logs/
-            gametest.log
+            versions/${{ matrix.node }}/run/logs/
+            gametest-${{ matrix.node }}.log
           if-no-files-found: ignore
 
   # 両方のビルドが通ってから、jar をまとめて GitHub Release に出す。
@@ -249,8 +251,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
 
       - name: バージョンと changelog を取り出す
         id: meta
@@ -274,8 +274,15 @@ jobs:
             echo "::error::タグ v${{ steps.meta.outputs.version }} の Release が既にあります"
             exit 1
           fi
+          # プレリリースのときは Latest を更新しないよう --prerelease を付ける
+          # (gh は --prerelease=false を受け付けないので、フラグごと出し分ける)。
+          pre=''
+          if [ "${{ inputs.prerelease }}" = 'true' ]; then
+            pre='--prerelease'
+          fi
           gh release create "v${{ steps.meta.outputs.version }}" \
             --title "v${{ steps.meta.outputs.version }}" \
             --notes-file changelog.md \
-            --target main \
+            --target "${{ github.sha }}" \
+            $pre \
             artifacts/*.jar

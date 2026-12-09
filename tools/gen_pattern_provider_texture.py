@@ -8,9 +8,9 @@
 
     src/main/resources/assets/insaneae/textures/block/insane_pattern_provider.png
 
-下敷きは tools/textures/[<mc version>/]pattern_provider_base.png (= AE2 のパターンプロバイダの
-テクスチャそのもの)。仕組みは gen_interface_texture.py と同じで、彩度のある画素の色相だけを
-限界突破ブロック色 (紫) に回す。keep_luma で元の明るさを保つので模様はそのまま残る。
+下敷きは tools/textures/pattern_provider_base.png (= AE2 のパターンプロバイダの
+テクスチャそのもの)。彩度のある画素の色相だけを限界突破ブロック色 (紫) に回す。
+keep_luma で元の明るさを保つので模様はそのまま残る。
 """
 
 from __future__ import annotations
@@ -22,16 +22,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from gen_crafting_textures import (  # noqa: E402  (パスを通してから読む)
     REPO,
+    resource_root,
     TEMPLATE_DIRS,
     hue_rotate,
     load_template,
 )
 
-OUT_DIR = os.path.join(REPO, "src/main/resources/assets/insaneae/textures/block")
+OUT_DIR = os.path.join(resource_root(REPO), "assets/insaneae/textures/block")
 
 TEMPLATE = "pattern_provider_base.png"
 
-# 超特大インターフェイスと同じ「限界突破ブロックの紫」。
+# 超特大インターフェイスと同じ「限界突破ブロックの紫」
 PROVIDER_COLOR = (0xC0, 0x5C, 0xFF)
 
 

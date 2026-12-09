@@ -9,35 +9,43 @@
 出力先は src/main/resources/assets/insaneae/textures/block/energy/ で、
 階層ごとに次の 6 枚 (13 階層 × 6 = 78 枚)。
 
-    <tier>_energy_cell.png              筐体 + 階層色 (<b>残量に依らず常に出る</b>)
+    <tier>_energy_cell.png              筐体 + 階層色 (残量に依らず常に出る)
     <tier>_energy_cell_<fullness>_light.png  発光レイヤ (残量ぶんの段だけ・透過)
 
-つまり<b>ベース (筐体) + 色ベース (常時) + ライト (充電ぶん)</b> の 3 層で、
+つまりベース (筐体) + 色ベース (常時) + ライト (充電ぶん) の 3 層で、
 前 2 つを焼き込んだものが 1 枚目、3 つめが 2 枚目にあたる。ブロックモデルは
 {@code ModBlockStateProvider} が「筐体キューブ + ひとまわり大きい発光キューブ
-(emissivity 15)」の 2 要素で組むので、<b>光る部分は暗所でも光る</b>。
+(emissivity 15)」の 2 要素で組むので、光る部分は暗所でも光る。
 
 見た目は AE2 のエネルギーセルと同じ考え方で、中央のコアから十字に伸びる 4 段の
 セグメントが残量ぶんだけ光る。消灯中の段も階層色で(暗く)描いてあるので、
-空っぽでも何階層のセルかは見て分かる。<b>階層の色は 1 段ごとに色相を回した
-虹のグラデーション</b>で、最上段 (cosmic) だけはドットごとに色相を一周させた虹色になる。
+空っぽでも何階層のセルかは見て分かる。階層の色は 1 段ごとに色相を回した
+虹のグラデーションで、水色 → 青 → 紫 → マゼンタ → 赤 → 橙 → 金と「熱く」なっていく。
+ただし色相を回すだけだと明るさが桁違いに変わるので、相対輝度は ENERGY_LUMA に
+揃えてある (揃えないと中段の青紫だけが真っ黒に沈む)。逆に輝度を揃えるために
+彩度を捨てすぎると上位が全部同じ白茶けたピンクになるので、彩度の下限を
+ENERGY_MIN_SATURATION で切ってある。最上段 (cosmic) だけは残量の段ごとに色相が
+変わる同心の虹色になり、充電が進むにつれて水色から紫へ色が増えていく。
 
 --------------------------------------------------------------------------------------
 下敷きの差し替え
 --------------------------------------------------------------------------------------
 tools/textures/ に次の名前で置くと、そちらが優先して使われる (無ければ手続き描画)。
 
-    energy_base.png    筐体。<b>そのまま</b>使われる
-    energy_color.png   常時出る階層色のレイヤ (省略可 — 下記)
-    energy_light.png   発光レイヤ。残量で点く部分を全部描いておく
+    energy_base.png    筐体 (ベース)。染まらない。地に色が付いていても構わない
+    energy_color.png   常時出る階層色のレイヤ (色)。残量に関係なく必ず出る
+    energy_light.png   充電ぶんの発光レイヤ (充電)。残量で点く部分を全部描いておく
 
-<b>energy_color.png を置かなかった場合は energy_base.png から自動で切り出す</b>。
-彩度のある画素 (AE2 のエネルギーセルなら水色の結晶パネル) を色レイヤとして抜き出し、
-残りのグレーだけを筐体として使う。つまり<b>置いた下敷きが AE2 のセルそのものでも、
-結晶の部分だけが階層色に染まる</b>。色付きの下敷きは色相を回すだけなので、
-淡い色合いはそのまま保たれる (グレースケールで置いた場合は明度から染める)。
+この 3 枚に分けて描くこと。クラフトストレージ側の
+crafting_base / crafting_color / crafting_light と同じ役割分担で、
+base は染まらないので階層に依らない部分をすべてここに描けばよい。
 
-発光レイヤの「何段目のセグメントか」は<b>中心からの距離 (リング) で自動的に決まる</b>。
+    energy_color.png を置かなかった場合に限り、後方互換として
+    energy_base.png から彩度で色レイヤを切り出す (警告が出る)。
+    この方式は地に少しでも色が付いていると一緒に染まってしまうので、
+    `--dump-templates` で 3 枚に分けた叩き台を書き出して移行すること。
+
+発光レイヤの「何段目のセグメントか」は中心からの距離 (リング) で自動的に決まる。
 中心の 2x2 (リング 0) に描いた画素は常時点灯、そこから外に向かって 1 段ずつ
 残量 1,2,3,4 に対応する。段数が残量の最大値と合わないときは警告を出す。
 """
@@ -53,46 +61,102 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from gen_crafting_textures import recolor  # noqa: E402  (パス調整の後に import する)
-from gen_cell_textures import hue_rotate, rainbow_recolor  # noqa: E402
+from gen_crafting_textures import (RED, fit_luminance, load_template, rainbow_recolor,
+                                   read_minecraft_version, recolor, resource_root,
+                                   resolve_template_dirs, write_dir)  # noqa: E402  (パス調整の後に import する)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(REPO, "src/main/resources/assets/insaneae/textures/block/energy")
-TEMPLATE_DIR = os.path.join(REPO, "tools/textures")
+OUT_DIR = os.path.join(resource_root(REPO), "assets/insaneae/textures/block/energy")
+TEMPLATE_DIRS = resolve_template_dirs(REPO)
 
 # --------------------------------------------------------------------------------------
 # 階層と色 — ここだけ触れば見た目が変わる
 # --------------------------------------------------------------------------------------
 
-# InsaneEnergyCellTier と同じ並び。ファイル名は "<tier>_energy_cell_<残量>.png"。
+# cosmicは手で描いた絵を使うので、ここでは生成しない
+
+# InsaneEnergyCellTierと同じ並び。ファイル名は "<tier>_energy_cell_<残量>.png"
 ENERGY_TIERS = ["hyperdense", "ultradense", "neutron", "degenerate", "collapsar",
                 "singularity", "pulsar", "quasar", "nova", "supernova",
-                "hypernova", "galactic", "cosmic"]
+                "hypernova", "galactic"]
 
-# 最上段はドットごとに色相を回す虹色にする。
-RAINBOW_TIERS = {"cosmic"}
+# ドットごとに色相を一周させる、虹色にする階層。cosmicは手描きなので今は空
+RAINBOW_TIERS = {}
 
-# 階層の色 = 色相を HUE_START から HUE_END まで均等に回したもの。
-# MEGA の Superdense (白) の続きなので、シアン → 青 → 紫 → ピンクと「熱く」していく。
+# 階層の色 = 色相をHUE_STARTからHUE_ENDまで均等に回したもの
+#
+# MEGAのSuperdenseの白の続きなので、冷たい色から熱い色へ回していく
+# 水色 → 青 → 紫 → マゼンタ → ピンク → 赤 → 橙 → 金 の色相1周ぶんの2/3
+# HUE_ENDが1.0を超えているのは「1周を回り込んで暖色まで行く」という意味で、
+# 実際の色相は1.0で折り返す。1.14は0.14で、金になる
+#
+# ピンク (0.92) で止めると上位5段ほどが全部ピンクに見えて、階層の差が読めない
+# 暖色まで回すと12段すべてが一目で別の色になり、「上位ほど熱い」という並びも直感に合う
+#
+# 1.14の黄色まで回すと最上段が #c8ac1cのオリーブ色に濁る。黄色は輝度が高すぎて、
+# ENERGY_LUMAまで落とすと明度をかなり削ることになるため)。琥珀色の1.10で止める
 HUE_START = 0.50
-HUE_END = 0.92
-SATURATION = 0.82
-VALUE = 1.00
+HUE_END = 1.10
+SATURATION = 0.86
 
-# 虹色の階層の基準色と、(x+y) 1 ドットあたりに回す色相。
-# 光るのは十字の部分だけ (対角で 16 ドットぶん) なので、そこで一周させる。
+# 階層色の相対輝度を、最下段と最上段の範囲に揃える
+#
+# 色相を回すだけだと「人が感じる明るさ」が色によって桁違いに変わる。明度を1.0で
+# 固定すると水色は輝度0.79、中段の青紫は0.11と7倍も差が出て、
+# 中段のセルだけが真っ黒に沈む。輝度で揃えたうえで、上位ほど少しだけ明るくして
+# 階層の進みが分かるようにする
+#
+# 光る部分は暗い落とし込みの中にあるので、地の一番明るいところ0.888ほど
+# 明るくする必要はない
+ENERGY_LUMA = (0.26, 0.44)
+
+# 輝度を揃えるときに彩度をここまでしか落とさない
+#
+# 輝度合わせは「明度を上げきっても目標に届かないときは彩度を落として明るくする」
+# 仕組みで、青や紫のように輝度の上限が低い色相では彩度が落ちすぎる。上限を設けないと、
+# 上位のマゼンタ〜ピンクが彩度0.34〜0.47まで白茶けて、全部サーモンピンクの同じ色に
+# 見えてしまう。届かないぶんは暗いまま受け入れて色を守るほうが、暗い落とし込みの中では鮮やかに出る
+ENERGY_MIN_SATURATION = 0.62
+
+# 虹色の階層の基準色と、色相の振り方
+#
+# 中心からの距離 (ring) で振るのが要点。このテクスチャは残量の段が
+# 中心からのリングそのものなので、リングごとに色相を回すと段と虹の輪が一致し、
+# 充電が進むごとに色が増えていく。斜め (diag) で振ると十字に伸びる腕の上で
+# 色相がばらけ、同じ段なのに色が違う濁った見た目になる
+#
+# ORIGIN = 4は絵が中心から4リング目より外にしか無いから。常時出る色レイヤと
+# 発光レイヤの一番内側がちょうどリング4なので、そこに基準色の水色が来るようにする
+# ここを0のままにすると内側の4リングぶん先回りして回った状態から始まってしまう
+#
+# STEP = 1/8は1周まるごとは回さないということ。4段で半周だけ回して
+# 水色、青、紫、マゼンタの順に進む。1段1/4周、つまり4段で1周にすると、必ず黄〜黄緑を通り、
+# その色相は輝度を落とすとオリーブや黄土色に濁って、腕の先だけ泥のような色になる
+# 半周なら濁る色相を一切通らない
+#
+# 輝度は保つ (keep_luma)。保たないと段ごとに明るさが跳ねる
 RAINBOW_BASE = "#00e5ff"
-RAINBOW_STEP = -1.0 / 16.0
+RAINBOW_STEP = 1.0 / 8.0
+RAINBOW_AXIS = "ring"
+RAINBOW_ORIGIN = 4.0
+RAINBOW_KEEP_LUMA = True
 
 MAX_FULLNESS = 4          # EnergyCellBlock.MAX_FULLNESS
 SIZE = 16
+
+# 色 (energy_color.png) と充電 (energy_light.png) を何色で描いてあるか
+# 宣言しておくと「その色相 → 階層色の色相」の回転になるので、1枚の中でわざとずらした
+# 色相差がそのまま保たれる。Noneにすると下敷きの主要色相を自動判定する
+# クラフトストレージの協調処理ユニットと同じく赤で描く前提
+# 下敷きがグレースケールなら、この指定は無視されて明度から染める方式になる
+ENERGY_TEMPLATE_HUE = RED
 
 # --------------------------------------------------------------------------------------
 # 手続き描画のパラメータ
 # --------------------------------------------------------------------------------------
 
-# 光る部分の段。'0' = コア (常時点灯) / '1'〜'4' = 残量で点くセグメント / '.' = 光らない。
-# 残量 f のとき '0'〜'f' が点く (f=0 でもコアだけは光る)。
+# 光る部分の段。'0'はコアで常時点灯、'1'〜'4'は残量で点くセグメント、'.'は光らない
+# 残量fのとき '0'〜'f'が点く。f=0でもコアだけは光る
 SEGMENT_MASK = [
     "................",
     "................",
@@ -119,18 +183,24 @@ CHASSIS = (0x3a, 0x3a, 0x3a)       # 筐体の地
 RECESS = (0x1e, 0x1e, 0x1e)        # 光る部分の落とし込み
 RIVET = (0x4f, 0x4f, 0x4f)         # 四隅のリベット
 
-# 下敷きから色レイヤを切り出すときの彩度のしきい値。これ以上を「色」と見なす。
+# 下敷きから色レイヤを切り出すときの彩度のしきい値。これ以上を「色」と見なす
 COLOR_SATURATION = 0.12
 
 
 def tier_color(tier: str) -> tuple[int, int, int]:
-    """階層の色。色相を 1 段ずつ回す (虹色の階層は基準色を返す)。"""
+    """階層の色。色相を 1 段ずつ回し、相対輝度は ENERGY_LUMA に揃える。
+
+    虹色の階層は基準色を返す (色相はドットごとに振られるので、ここでは輝度だけ合わせる)。
+    """
+    lo, hi = ENERGY_LUMA
     if tier in RAINBOW_TIERS:
-        return parse_hex(RAINBOW_BASE)
+        return fit_luminance(parse_hex(RAINBOW_BASE), hi, ENERGY_MIN_SATURATION)
     ramp = [t for t in ENERGY_TIERS if t not in RAINBOW_TIERS]
     pos = ramp.index(tier) / max(1, len(ramp) - 1)
-    hue = HUE_START + (HUE_END - HUE_START) * pos
-    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(hue, SATURATION, VALUE))
+    # HUE_ENDは1.0を超えることがある。暖色まで回り込む。色相は1.0で折り返す
+    hue = (HUE_START + (HUE_END - HUE_START) * pos) % 1.0
+    rgb = tuple(round(c * 255) for c in colorsys.hsv_to_rgb(hue, SATURATION, 1.0))
+    return fit_luminance(rgb, lo + (hi - lo) * pos, ENERGY_MIN_SATURATION)
 
 
 def parse_hex(value: str) -> tuple[int, int, int]:
@@ -153,7 +223,7 @@ def segment_rings(light: Image.Image) -> dict[int, int]:
     """発光レイヤに描かれているリング → 段番号 の対応を作る。
 
     中心の 2x2 (リング 0) はコア = 段 0 (常時点灯) 扱い。それ以外は内側から順に
-    段 1, 2, 3... を振る。つまり<b>下敷きの絵がそのまま段の定義になる</b>。
+    段 1, 2, 3... を振る。つまり下敷きの絵がそのまま段の定義になる。
     """
     px = light.load()
     rings = sorted({ring(x, y) for y in range(SIZE) for x in range(SIZE) if px[x, y][3] > 0})
@@ -168,17 +238,27 @@ def segment_rings(light: Image.Image) -> dict[int, int]:
     if step != MAX_FULLNESS:
         print(f"警告: 発光レイヤの段数が {step} 段。残量は 0〜{MAX_FULLNESS} なので "
               f"{MAX_FULLNESS} 段で描くこと (多い/少ない段は端の残量に丸められる)")
+    check_symmetry(light)
     return mapping
 
 
-def is_greyscale(image: Image.Image, threshold: float = 0.05) -> bool:
-    """下敷きが「陰影だけ」かどうか。色が付いていれば色相を回す方で染める。"""
-    for r, g, b, a in image.getdata():
-        if a == 0:
-            continue
-        if colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)[1] >= threshold:
-            return False
-    return True
+def check_symmetry(light: Image.Image) -> None:
+    """発光レイヤが上下左右対称かを見て、崩れていたら画素を挙げて警告する。
+
+    このテクスチャは中心から十字に伸びる 4 本の腕でできていて、腕は同じ長さで
+    同じ段から始まるのが前提。1 ドット描き落とすとその腕だけ段がひとつ外へずれ、
+    残量が増えたときに1 本だけ光り出しが遅れて 1px 外側にずれて見える。
+    ゲームを起動しないと気付きにくいので、生成のたびに見ておく。
+    """
+    px = light.load()
+    lit = {(x, y) for y in range(SIZE) for x in range(SIZE) if px[x, y][3] > 0}
+    for label, flip in (("上下", lambda p: (p[0], SIZE - 1 - p[1])),
+                        ("左右", lambda p: (SIZE - 1 - p[0], p[1]))):
+        missing = sorted({flip(p) for p in lit} - lit)
+        if missing:
+            print(f"警告: 発光レイヤが{label}対称になっていない。"
+                  f" 描き落としの疑いがある画素 {missing[:8]}"
+                  f"{' ほか' if len(missing) > 8 else ''}")
 
 
 def split_color(base: Image.Image) -> tuple[Image.Image, Image.Image | None]:
@@ -202,7 +282,7 @@ def split_color(base: Image.Image) -> tuple[Image.Image, Image.Image | None]:
 
 
 # --------------------------------------------------------------------------------------
-# 手続き描画 (テンプレートが無いときのフォールバック / --dump-templates の中身)
+# 手続き描画。テンプレートが無いときのフォールバックや、--dump-templatesの中身
 # --------------------------------------------------------------------------------------
 
 
@@ -245,8 +325,8 @@ def draw_light() -> Image.Image:
             segment = segment_at(x, y)
             if segment is None:
                 continue
-            # コア (0) を 255 にしておくこと。グレースケールの下敷きは明度しか持てないので、
-            # 一番明るい画素が階層色そのものになる。
+            # コア (0) を255にしておくこと。グレースケールの下敷きは明度しか持てないので、
+            # 一番明るい画素が階層色そのものになる
             level = 255 - segment * 26
             px[x, y] = (level, level, level, 255)
     return img
@@ -279,22 +359,22 @@ def _next_to_chassis(x: int, y: int) -> bool:
 # --------------------------------------------------------------------------------------
 
 
-def load_template(directory: str, name: str) -> Image.Image | None:
-    path = os.path.join(directory, name)
-    return Image.open(path).convert("RGBA") if os.path.isfile(path) else None
-
-
 def paint(template: Image.Image, tier: str, color) -> Image.Image:
     """テンプレートを階層色に染める (虹色の階層も面倒を見る)。
 
-    グレースケールの下敷きは明度から染め、色付きの下敷きは色相を回すだけにする
-    (淡い色合いを潰さないため)。
+    クラフトストレージ側と同じ {@code recolor} を使う。下敷きがグレースケールなら
+    明度から染め、色を付けて描いてあるなら「{@link ENERGY_TEMPLATE_HUE} → 階層色の色相」の
+    回転になり、陰影は輝度の比で保たれる。
+
+    色相を回すだけ ({@code hue_rotate}) の方式だと下敷きの彩度がそのまま上限になる。
+    下敷きは彩度 0.55 までしか使っていないので、階層色の彩度 (SATURATION) をいくら上げても
+    全階層がパステルのまま眠い色になる。
     """
-    rainbow = tier in RAINBOW_TIERS
-    if is_greyscale(template):
-        return rainbow_recolor(template, color, RAINBOW_STEP) if rainbow \
-            else recolor(template, color)
-    return hue_rotate(template, color, rainbow=rainbow, step=RAINBOW_STEP)
+    if tier in RAINBOW_TIERS:
+        return rainbow_recolor(template, color, RAINBOW_STEP, ENERGY_TEMPLATE_HUE,
+                               RAINBOW_AXIS, RAINBOW_KEEP_LUMA,
+                               RAINBOW_ORIGIN, ENERGY_MIN_SATURATION)
+    return recolor(template, color, ENERGY_TEMPLATE_HUE, ENERGY_MIN_SATURATION)
 
 
 def masked(light: Image.Image, fullness: int, rings: dict[int, int]) -> Image.Image:
@@ -313,17 +393,22 @@ def masked(light: Image.Image, fullness: int, rings: dict[int, int]) -> Image.Im
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--templates", default=TEMPLATE_DIR, help="下敷きを探すディレクトリ")
+    parser.add_argument("--templates", default=TEMPLATE_DIRS, help="下敷きを探すディレクトリ")
     parser.add_argument("--dump-templates", action="store_true",
                         help="いまの見た目を編集用の下敷きとして書き出して終了")
     args = parser.parse_args()
 
+    # どの下敷きを使ったのか毎回出す。バージョンごとに分けていると取り違えやすいので
+    print(f"下敷きディレクトリ: {args.templates}"
+          f"  (gradle.properties の minecraft_version = {read_minecraft_version() or '不明'})")
+
     if args.dump_templates:
-        os.makedirs(args.templates, exist_ok=True)
-        draw_base().save(os.path.join(args.templates, "energy_base.png"))
-        draw_color().save(os.path.join(args.templates, "energy_color.png"))
-        draw_light().save(os.path.join(args.templates, "energy_light.png"))
-        print(f"下敷きを書き出した -> {args.templates}")
+        out = write_dir(args.templates)
+        os.makedirs(out, exist_ok=True)
+        draw_base().save(os.path.join(out, "energy_base.png"))
+        draw_color().save(os.path.join(out, "energy_color.png"))
+        draw_light().save(os.path.join(out, "energy_light.png"))
+        print(f"下敷きを書き出した -> {out}")
         return
 
     base = load_template(args.templates, "energy_base.png")
@@ -337,10 +422,16 @@ def main() -> None:
     if color_layer is not None:
         used.append("color=energy_color.png")
     else:
-        # 色レイヤが無ければ筐体の下敷きから彩度のある部分を抜き出す。
+        # 後方互換: 色レイヤが無ければ筐体の下敷きから彩度のある部分を抜き出す
+        # 地に少しでも色が付いていると一緒に染まってしまうので、分けたほうがよい
         base, color_layer = split_color(base)
-        used.append("color=(energy_base.png の彩度のある部分)" if color_layer
-                    else "color=(手続き描画)")
+        if color_layer is not None:
+            print("  警告: energy_color.png が無いので energy_base.png から彩度で切り出した。"
+                  " 地に色が付いていると一緒に染まってしまうので、"
+                  " --dump-templates で 3 枚に分けた叩き台を書き出して移行すること。")
+            used.append("color=(energy_base.png の彩度のある部分)")
+        else:
+            used.append("color=(手続き描画)")
         color_layer = color_layer if color_layer is not None else draw_color()
     print(f"下敷き: {' '.join(used)}\n")
 
@@ -349,12 +440,12 @@ def main() -> None:
     for tier in ENERGY_TIERS:
         color = tier_color(tier)
 
-        # 1 枚目: 筐体 + 常時出る階層色。残量に依らずこれが下地になる。
+        # 1枚目: 筐体 + 常時出る階層色。残量に依らずこれが下地になる
         always = base.copy()
         always.alpha_composite(paint(color_layer, tier, color))
         always.save(os.path.join(OUT_DIR, f"{tier}_energy_cell.png"))
 
-        # 2 枚目以降: 残量ぶんだけの発光レイヤ (モデル側で emissivity 15 で重ねる)。
+        # 2枚目以降: 残量ぶんだけの発光レイヤ。モデル側でemissivity 15で重ねる
         lit = paint(light, tier, color)
         for fullness in range(MAX_FULLNESS + 1):
             masked(lit, fullness, rings).save(

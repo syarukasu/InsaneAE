@@ -4,12 +4,10 @@ import appeng.api.networking.IGridNodeListener;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.util.AECableType;
 import appeng.blockentity.ServerTickingBlockEntity;
-import appeng.blockentity.grid.AENetworkBlockEntity;
 import appeng.helpers.patternprovider.PatternProviderLogic;
 import appeng.helpers.patternprovider.PatternProviderLogicHost;
 import appeng.menu.ISubMenu;
 import appeng.menu.MenuOpener;
-import appeng.menu.locator.MenuLocator;
 import jp.main.taikun.insaneae.menu.InsanePatternProviderMenu;
 import jp.main.taikun.insaneae.quantum.QuantumCpuBlockEntity;
 import jp.main.taikun.insaneae.registries.ModBlocks;
@@ -21,28 +19,41 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.common.capabilities.Capability;
-import net.minecraftforge.common.util.LazyOptional;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.EnumSet;
 import java.util.List;
+//? if >=1.21 {
+import appeng.blockentity.grid.AENetworkedBlockEntity;
+import appeng.menu.locator.MenuHostLocator;
+import net.minecraft.core.HolderLookup;
+//?}
+//? if <1.21 {
+/*import appeng.blockentity.grid.AENetworkBlockEntity;
+import appeng.menu.locator.MenuLocator;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.util.LazyOptional;
+import org.jetbrains.annotations.Nullable;
+*///?}
 
 /**
- * 特大パターンプロバイダー — AE2 のパターンプロバイダのパターン枠を
- * Quantum CPU と同じ {@value QuantumCpuBlockEntity#PATTERN_SLOTS} 枠に増やしたもの。
+ * 特大パターンプロバイダー — AE2のパターンプロバイダのパターン枠を
+ * Quantum CPUと同じ {@value QuantumCpuBlockEntity#PATTERN_SLOTS} 枠に増やしたもの。
  *
- * <p>ページ数・1 ページの枠数も Quantum CPU と同じ
- * ({@value QuantumCpuBlockEntity#PATTERN_PAGES} ページ ×
+ * <p>ページ数・1ページの枠数もQuantum CPUと同じ
+ * {@value QuantumCpuBlockEntity#PATTERN_PAGES}ページ ×
  * {@value QuantumCpuBlockEntity#PATTERN_SLOTS_PER_PAGE} 枠)。
- * Quantum CPU と違って自分では組まず、<b>全部のパターンを普通のパターンプロバイダとして</b>
- * 隣接インベントリ (や分子組立装置) へ押し出す。加工パターンの置き場はこちら —
- * Quantum CPU は加工パターンを受け付けない ({@code QuantumCpuLogic} のフィルタ)。</p>
+ * Quantum CPUと違って自分では組まず、全部のパターンを普通のパターンプロバイダとして
+ * 隣接インベントリや分子組立装置へ押し出す。加工パターンの置き場はこちら ―
+ * Quantum CPUは加工パターンを受け付けない。{@code QuantumCpuLogic}のフィルタによる。</p>
  *
- * <p>毎 tick の {@link #serverTick()} は、1620 枠に耐えるためにまとめてある
+ * <p>毎tickの {@link #serverTick()} は、1620枠に耐えるためにまとめてある
  * パターン更新を流すためだけにある → {@link InsanePatternProviderLogic}。</p>
  */
-public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
+//? if >=1.21 {
+public class InsanePatternProviderBlockEntity extends AENetworkedBlockEntity
+//?} else {
+/*public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
+*///?}
         implements PatternProviderLogicHost, ServerTickingBlockEntity {
 
     private final InsanePatternProviderLogic logic =
@@ -67,7 +78,7 @@ public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
 
     @Override
     public EnumSet<Direction> getTargets() {
-        // 向きの概念を持たない。全方向に押し出せる。
+        // 向きの概念を持たない。全方向に押し出せる
         return EnumSet.allOf(Direction.class);
     }
 
@@ -82,7 +93,11 @@ public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
     }
 
     @Override
-    public void openMenu(Player player, MenuLocator locator) {
+    //? if >=1.21 {
+    public void openMenu(Player player, MenuHostLocator locator) {
+    //?} else {
+    /*public void openMenu(Player player, MenuLocator locator) {
+    *///?}
         MenuOpener.open(InsanePatternProviderMenu.TYPE, player, locator);
     }
 
@@ -110,15 +125,27 @@ public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
     }
 
     @Override
-    public void saveAdditional(CompoundTag data) {
+    //? if >=1.21 {
+    public void saveAdditional(CompoundTag data, HolderLookup.Provider registries) {
+        super.saveAdditional(data, registries);
+        logic.writeToNBT(data, registries);
+    //?} else {
+    /*public void saveAdditional(CompoundTag data) {
         super.saveAdditional(data);
         logic.writeToNBT(data);
+    *///?}
     }
 
     @Override
-    public void loadTag(CompoundTag data) {
+    //? if >=1.21 {
+    public void loadTag(CompoundTag data, HolderLookup.Provider registries) {
+        super.loadTag(data, registries);
+        logic.readFromNBT(data, registries);
+    //?} else {
+    /*public void loadTag(CompoundTag data) {
         super.loadTag(data);
         logic.readFromNBT(data);
+    *///?}
     }
 
     @Override
@@ -132,11 +159,11 @@ public class InsanePatternProviderBlockEntity extends AENetworkBlockEntity
         super.clearContent();
         logic.clearContent();
     }
-
-    /** 返却インベントリ (GENERIC_INTERNAL_INV) は AE2 のロジックがそのまま公開する。 */
-    @Override
+    //? if <1.21 {
+    /*@Override
     public <T> LazyOptional<T> getCapability(Capability<T> cap, @Nullable Direction side) {
         LazyOptional<T> fromLogic = logic.getCapability(cap);
         return fromLogic.isPresent() ? fromLogic : super.getCapability(cap, side);
     }
+    *///?}
 }

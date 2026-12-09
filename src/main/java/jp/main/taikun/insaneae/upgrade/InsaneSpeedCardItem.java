@@ -1,20 +1,20 @@
 package jp.main.taikun.insaneae.upgrade;
 
 import appeng.items.materials.UpgradeCardItem;
-import net.minecraft.ChatFormatting;
+import jp.main.taikun.insaneae.util.StatTooltip;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
-import net.minecraft.world.level.Level;
 
 import java.util.List;
+//? if >=1.21 {
+import net.minecraft.world.item.Item;
+//?}
+//? if <1.21 {
+/*import net.minecraft.world.level.Level;
+*///?}
 
-/**
- * 何倍速かをツールチップに出す加速カード。
- *
- * <p>AE2 の {@link UpgradeCardItem} を継承しているので、対応機械の一覧表示や
- * 右クリックでの取り付けといった挙動はそのまま使える。</p>
- */
+/** 何倍速かをツールチップに出す加速カード。 */
 public class InsaneSpeedCardItem extends UpgradeCardItem {
 
     private final InsaneSpeedCardType type;
@@ -29,9 +29,17 @@ public class InsaneSpeedCardItem extends UpgradeCardItem {
     }
 
     @Override
-    public void appendHoverText(ItemStack stack, Level level, List<Component> lines, TooltipFlag flag) {
-        lines.add(Component.translatable("item.insaneae.speed_card.tooltip", type.multiplier())
-                .withStyle(ChatFormatting.GRAY));
-        super.appendHoverText(stack, level, lines, flag);
+    //? if >=1.21 {
+    public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> lines,
+            TooltipFlag flag) {
+    //?} else {
+    /*public void appendHoverText(ItemStack stack, Level level, List<Component> lines, TooltipFlag flag) {
+    *///?}
+        StatTooltip.add(lines, Component.translatable("item.insaneae.speed_card.tooltip", type.multiplier()));
+        //? if >=1.21 {
+        super.appendHoverText(stack, context, lines, flag);
+        //?} else {
+        /*super.appendHoverText(stack, level, lines, flag);
+        *///?}
     }
 }

@@ -3,12 +3,13 @@ package jp.main.taikun.insaneae.integration.aco;
 import appeng.api.crafting.IPatternDetails;
 import appeng.crafting.execution.ExecutingCraftingJob;
 import java.math.BigInteger;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.WeakHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -19,7 +20,12 @@ import java.util.function.Consumer;
  * windows, so a task never needs to be represented by one overflowing long.</p>
  */
 public final class AcoBigIntegerJobRegistry {
-    private static final Map<ExecutingCraftingJob, Job> JOBS = new IdentityHashMap<>();
+    /**
+     * finish/cancelを通らず消えたJobは、ワールドアンロードなどでも弱参照で回収する。
+     * ExecutingCraftingJobはequalsを持たないため、WeakHashMapでも同一性比較になる。
+     * 実行中のJobはCraftingCpuLogicが強参照しているので、途中で回収されることはない。
+     */
+    private static final Map<ExecutingCraftingJob, Job> JOBS = new WeakHashMap<>();
 
     private AcoBigIntegerJobRegistry() {
     }
@@ -27,8 +33,25 @@ public final class AcoBigIntegerJobRegistry {
     public static synchronized void install(
             ExecutingCraftingJob job,
             AcoBigIntegerPlanBridge.Plan plan) {
-        // 同一Jobへの再通知は状態を上書きせず、二重のExact台帳を作らない。
-        JOBS.putIfAbsent(job, new Job(job, plan.patternTimes()));
+        install(job, plan.patternTimes());
+    }
+
+    /** NBTからの復元にも使う。残数0以下のPatternは載せない。 */
+    public static synchronized void install(
+            ExecutingCraftingJob job,
+            Map<IPatternDetails, BigInteger> patternTimes) {
+        // 同一Jobへの再通知は状態を上書きせず、二重のExact台帳を作らない
+        JOBS.putIfAbsent(job, new Job(job, patternTimes));
+    }
+
+    /** クラスタNBTへ保存するための現在残数。台帳が無い/空ならempty。 */
+    public static synchronized Optional<Map<IPatternDetails, BigInteger>> snapshot(
+            ExecutingCraftingJob job) {
+        Job exact = JOBS.get(job);
+        if (exact == null || exact.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(exact.snapshotRemaining());
     }
 
     public static synchronized Optional<Job> find(ExecutingCraftingJob job) {
@@ -44,13 +67,13 @@ public final class AcoBigIntegerJobRegistry {
         JOBS.remove(job);
     }
 
-    /** Exact task state for one ordinary AE2 job. */
     public static final class Job {
-        private final ExecutingCraftingJob owner;
+        // WeakHashMapの値からキーを強参照すると、キーが永久に回収されなくなる
+        private final WeakReference<ExecutingCraftingJob> owner;
         private final Map<IPatternDetails, BigInteger> remaining;
 
         private Job(ExecutingCraftingJob owner, Map<IPatternDetails, BigInteger> patternTimes) {
-            this.owner = owner;
+            this.owner = new WeakReference<>(owner);
             this.remaining = new LinkedHashMap<>();
             patternTimes.forEach((pattern, amount) -> {
                 if (amount.signum() > 0) {
@@ -85,11 +108,15 @@ public final class AcoBigIntegerJobRegistry {
         }
 
         private ExecutingCraftingJob owner() {
-            return owner;
+            return owner.get();
         }
 
         private synchronized ArrayList<IPatternDetails> snapshotKeys() {
             return new ArrayList<>(remaining.keySet());
+        }
+
+        private synchronized Map<IPatternDetails, BigInteger> snapshotRemaining() {
+            return new LinkedHashMap<>(remaining);
         }
     }
 
@@ -103,6 +130,18 @@ public final class AcoBigIntegerJobRegistry {
         private CraftingCursor(Job job, Consumer<IPatternDetails> removeNativeTask) {
             this.job = job;
             this.removeNativeTask = removeNativeTask;
+        }
+
+        /**
+         * 先頭からたどり直す。
+         *
+         * <p>1 tickのうちに木を下から上へ何度も往復するために使う。
+         * 次の {@link #next()} で今の残りを取り直すので、直前の周回で
+         * 作った中間素材が次の段の材料として見える。</p>
+         */
+        public void rewind() {
+            iterator = null;
+            current = null;
         }
 
         public boolean next() {
@@ -136,9 +175,10 @@ public final class AcoBigIntegerJobRegistry {
             IPatternDetails removed = current;
             job.remove(removed);
             removeNativeTask.accept(removed);
-            // 最後のExact taskを消したら、以後はAE2の空Jobとして終了できるよう台帳を外す。
-            if (job.isEmpty()) {
-                AcoBigIntegerJobRegistry.remove(job.owner());
+            // 最後のExact taskを消したら、以後はAE2の空Jobとして終了できるよう台帳を外す
+            ExecutingCraftingJob owner = job.owner();
+            if (job.isEmpty() && owner != null) {
+                AcoBigIntegerJobRegistry.remove(owner);
             }
         }
     }
