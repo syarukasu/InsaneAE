@@ -61,7 +61,8 @@ public abstract class AdvCraftingCpuLogicMixin {
     @Inject(method = "executeCrafting", at = @At("HEAD"), cancellable = true, require = 0)
     private void insaneae$bulkCrafting(int maxPatterns, CraftingService craftingService,
             IEnergyService energyService, Level level, CallbackInfoReturnable<Integer> cir) {
-        if (cir.isCancelled()) {
+        // ACO 3's unified engine runs the job and hands bulk providers whole batches (contract 3).
+        if (cir.isCancelled() || jp.main.taikun.insaneae.integration.aco.AcoV5Bridge.isUnifiedEngineActive()) {
             return;
         }
         int finished = insaneae$hook().begin(ReflectiveCraftingJobView.of(this),
